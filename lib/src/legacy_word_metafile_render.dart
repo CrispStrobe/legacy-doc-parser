@@ -60,6 +60,7 @@ class _MetaState {
       mapMode = other.mapMode,
       fillRule = other.fillRule,
       arcClockwise = other.arcClockwise,
+      skipPaint = other.skipPaint,
       pen = other.pen,
       brush = other.brush,
       font = other.font,
@@ -78,6 +79,7 @@ class _MetaState {
   int mapMode = 1;
   String fillRule = 'evenodd';
   bool arcClockwise = false;
+  bool skipPaint = false;
   _MetaPen pen = const _MetaPen('000000', 1);
   _MetaBrush brush = const _MetaBrush('FFFFFF');
   _MetaFont? font;
@@ -91,13 +93,20 @@ class _MetaState {
 /// the whole preview unavailable; they are not silently dropped from an image.
 /// Original native data remains a separate preservation capability.
 class _MetafileRenderer {
-  _MetafileRenderer(this.input, this.scan, this.format, this.bounds, this.limit)
-    : state = _MetaState(bounds.width.toDouble(), bounds.height.toDouble());
+  _MetafileRenderer(
+    this.input,
+    this.scan,
+    this.format,
+    this.bounds,
+    this.limit, {
+    required this.useWmfGdiFallback,
+  }) : state = _MetaState(bounds.width.toDouble(), bounds.height.toDouble());
   final _MetaBytes input;
   final _MetafileScan scan;
   final LegacyWordImageFormat format;
   final LegacyWordVectorBounds bounds;
   final int limit;
+  final bool useWmfGdiFallback;
   final _body = StringBuffer();
   final _objects = <int, Object>{};
   late final _freeHandles = SplayTreeSet<int>.of(
@@ -218,14 +227,18 @@ class _MetafileRenderer {
         : _wmfSupported;
     final unsupported = <int>{
       for (final record in scan.records)
-        if (!supported.contains(record.type)) record.type,
+        if (!supported.contains(record.type) &&
+            !(useWmfGdiFallback &&
+                const {0x0107, 0x0626}.contains(record.type)))
+          record.type,
     };
     if (unsupported.isNotEmpty) {
       return _MetafilePreview(null, unsupported.toList()..sort());
     }
     try {
+      final viewport = _wmfViewport();
       _write(
-        '<svg xmlns="http://www.w3.org/2000/svg" viewBox="${bounds.left} ${bounds.top} ${bounds.width} ${bounds.height}" overflow="hidden">',
+        '<svg xmlns="http://www.w3.org/2000/svg" viewBox="${viewport.$1} ${viewport.$2} ${bounds.width} ${bounds.height}" overflow="hidden">',
       );
       for (final record in scan.records) {
         _recordType = record.type;
@@ -252,6 +265,24 @@ class _MetafileRenderer {
     } on _UnsupportedMetafilePreview catch (error) {
       return _MetafilePreview(null, [error.record]);
     }
+  }
+
+  (int, int) _wmfViewport() {
+    if (useWmfGdiFallback && input.u32(0) == 0x9ac6cdd7) {
+      // When the initial window maps the placeable origin to (0, 0), the
+      // bounds are in window coordinates and the SVG clips in viewport units.
+      for (final record in scan.records) {
+        if (record.type == 0x020b && record.size >= 10) {
+          if (input.i16(record.offset + 8) == bounds.left &&
+              input.i16(record.offset + 6) == bounds.top) {
+            return (0, 0);
+          }
+          break;
+        }
+        if (!const {0x0103, 0x020c}.contains(record.type)) break;
+      }
+    }
+    return (bounds.left, bounds.top);
   }
 
   Never _unsupported() => throw _UnsupportedMetafilePreview(_recordType);
@@ -305,6 +336,7 @@ class _MetafileRenderer {
     bool filled = false,
     bool stroked = true,
   }) {
+    if (state.skipPaint) return;
     if (state.clipRects?.isEmpty ?? false) return;
     final pen = state.pen, brush = state.brush;
     final clipId = state.clipId;
@@ -1443,9 +1475,20 @@ class _MetafileRenderer {
       case 0x0103:
         _mapMode(data.i16(6));
       case 0x0104:
-        if (data.u16(6) != 13) _unsupported();
+        final mode = data.u16(6);
+        if (mode != 13 && !(useWmfGdiFallback && mode == 11)) _unsupported();
+        state.skipPaint = mode == 11;
       case 0x0106:
         _fillRule(data.u16(6));
+      case 0x0107: // The supported drawing records contain no bitmap blits.
+        data.require(6, 2);
+      case 0x0626:
+        final escape = data.u16(6);
+        final count = data.u16(8);
+        if (!const {15, 37, 38}.contains(escape) ||
+            data.length != 10 + count + (count & 1)) {
+          _unsupported();
+        }
       case 0x0201:
         data.require(6, 4);
       case 0x0209:
