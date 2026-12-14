@@ -172,6 +172,27 @@ throw `LegacyWordUnsupportedFormatException`; other formats throw
 `LegacyWordNotCompoundException` with the detected `kind`. All size limits of
 the underlying readers apply.
 
+## JavaScript bundle
+
+Releases tagged `js-v*` carry `legacy-doc-parser.js`, a `dart compile js -O2`
+build of the lenient text extraction for JavaScript hosts without Dart,
+including embedded engines such as QuickJS. Evaluate
+`legacy-doc-parser.prelude.js` and then the bundle as classic scripts; they
+install, synchronously and without timers, I/O or DOM access:
+
+```js
+const result = JSON.parse(legacyDocExtractText(uint8Array, '{"includeHiddenText": true}'));
+// {ok: true, kind, source, text, warnings: [...], limitations: [...]}
+// {ok: false, error: {type, message, kind?}}  type: encrypted | unsupported |
+//                                             notLegacyWord | invalid | internal
+```
+
+The [JavaScript bundle workflow](.github/workflows/js-bundle.yml) builds it
+with a pinned Dart SDK, checks it under QuickJS for exact parity with the
+Dart VM on synthetic fixtures (`tool/js/`), and attaches the bundle, its
+SHA-256, `BUNDLE-INFO.json`, `LICENSE` and `THIRD_PARTY_NOTICES.txt` to the
+release.
+
 ## Bounded text recovery
 
 `convertLegacyWord(source, recover: true)` may return a text-only DOCX when
