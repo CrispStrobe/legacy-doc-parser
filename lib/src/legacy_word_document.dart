@@ -3,10 +3,15 @@
 import 'dart:typed_data';
 
 import 'bounded_cfb_reader.dart';
+import 'compound/cfbf_reader.dart' show CfbfException;
+import 'legacy_word_file_kind.dart';
 import 'legacy_word_structured_model.dart';
 import 'legacy_word_structured_parser.dart';
 
 export 'legacy_word_structured_model.dart';
+
+part 'legacy_word_text_extraction.dart';
+part 'legacy_word_early_formats.dart';
 
 /// Parses referenced body text, resolved formatting and structural metadata.
 /// Unsupported features are explicit in [LegacyWordDocument.warnings].
@@ -35,15 +40,27 @@ LegacyWordDocument parseLegacyWordDocument(
 ///
 /// Format references: Microsoft [MS-DOC] §§2.4.1, 2.5, 2.8.35, 2.9.38,
 /// 2.9.73 and 2.9.177 (FIB, CLX, PlcPcd, FcCompressed and Pcdt).
-String extractLegacyWordText(Uint8List bytes) {
+String extractLegacyWordText(Uint8List bytes) =>
+    _pieceTableText(bytes, allStories: false).$1;
+
+/// Piece-table text of the main story or, with [allStories], of every story
+/// in CP order (main, footnotes, headers, comments, endnotes, text boxes).
+/// The second value tells whether all stories were read: Word 6/95 and a
+/// piece table that does not cover the auxiliary stories yield main text.
+(String, bool) _pieceTableText(Uint8List bytes, {required bool allStories}) {
   const maxCharacters = 4 * 1024 * 1024;
   final compound = BoundedCfbReader(bytes);
-  final word = compound.readPath('WordDocument');
+  // Bounded by the admitted file size, as in the structured reader: picture
+  // data can make this stream nearly as large as the file.
+  final word = compound.readPath(
+    'WordDocument',
+    maxBytes: BoundedCfbReader.maxFileBytesDefault,
+  );
   if (word == null || word.length < 32) {
     throw const FormatException('The WordDocument stream is missing.');
   }
   var fib = _WordBytes(word);
-  if (fib.u16(0) == 0xa5dc) return _word6Text(word);
+  if (fib.u16(0) == 0xa5dc) return (_word6Text(word), false);
   if (fib.u16(0) != 0xa5ec) {
     throw const FormatException('This is not a Word binary document.');
   }
@@ -61,9 +78,7 @@ String extractLegacyWordText(Uint8List bytes) {
   }
   final flags = fib.u16(10);
   if ((flags & 0x8100) != 0) {
-    throw const FormatException(
-      'This Word document is encrypted. Open it in Word and save an unlocked copy.',
-    );
+    throw const LegacyWordEncryptedException();
   }
 
   // Walk the variable-sized FIB arrays rather than assuming one fixed offset.
@@ -94,13 +109,50 @@ String extractLegacyWordText(Uint8List bytes) {
   final clxPair = pairCountOffset + 2 + 33 * 8;
   final clxOffset = fib.u32(clxPair);
   final clxLength = fib.u32(clxPair + 4);
-  if (characterCount == 0) return '';
+  // ccpFtn, ccpHdd, ccpMcr (unused), ccpAtn, ccpEdn, ccpTxbx, ccpHdrTxbx
+  // follow ccpText; their CPs come directly after the main text.
+  var storyCount = 0;
+  if (allStories) {
+    for (var index = 4; index <= 10; index++) {
+      final count = fib.u32(longStart + index * 4);
+      if (count > maxCharacters) {
+        throw const FormatException('Word stories exceed the text size limit.');
+      }
+      storyCount += count;
+    }
+    if (characterCount + storyCount > 2 * maxCharacters) {
+      throw const FormatException('Word stories exceed the text size limit.');
+    }
+  }
+  if (characterCount + storyCount == 0) return ('', allStories);
   final table = compound.readPath((flags & 0x0200) != 0 ? '1Table' : '0Table');
   if (table == null) {
     throw const FormatException('The selected Word text table is missing.');
   }
-  return _readableBody(
-    _textFromClx(word, fib, table, clxOffset, clxLength, characterCount),
+  if (storyCount != 0) {
+    try {
+      return (
+        _readableBody(
+          _textFromClx(
+            word,
+            fib,
+            table,
+            clxOffset,
+            clxLength,
+            characterCount + storyCount,
+          ),
+        ),
+        true,
+      );
+    } on FormatException {
+      // The auxiliary stories are unreadable; the main text may still be.
+    }
+  }
+  return (
+    _readableBody(
+      _textFromClx(word, fib, table, clxOffset, clxLength, characterCount),
+    ),
+    allStories && storyCount == 0,
   );
 }
 
@@ -562,9 +614,7 @@ String _word6Text(Uint8List word) {
   }
   final flags = fib.u16(10);
   if ((flags & 0x0100) != 0) {
-    throw const FormatException(
-      'This Word document is encrypted. Open it in Word and save an unlocked copy.',
-    );
+    throw const LegacyWordEncryptedException();
   }
   final unicode = (flags & 0x1000) != 0;
   final charset = fib.u16(0x14);
