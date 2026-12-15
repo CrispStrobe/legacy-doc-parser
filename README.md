@@ -212,10 +212,13 @@ structure or exhausted recovery limits; it is not proof that no text exists.
 
 Word 98 Mac uses the Word97 layout and is recognized by structured, plain-text
 and damaged-container readers. Word6/95 text-only import supports `fExtChar`
-UTF-16 with scalar validation, Mac Roman, and Windows1252 for ANSI charset
-with an unspecified/legacy locale or explicit en-US locale. Other 8-bit
-charset/locale declarations are refused explicitly. Full Word6/95 formatting
-and additional legacy code-page decoders remain outside this profile.
+UTF-16 with scalar validation, Mac Roman, and 8-bit text in the code page of
+each run's font charset (Windows-1250 to 1258 and 874), as Word 6 reads it;
+the FIB language does not name that code page. Text whose font charset is
+unresolvable or `DEFAULT_CHARSET` uses the code page of the FIB `lid` and is
+reported as `LegacyWordTextLimitation.characterSetAssumed`; a `lid` without a
+single-byte code page is refused. Full Word6/95 formatting and double-byte
+code pages remain outside this profile.
 
 Opt-in comment recovery drops only the contradictory comment feature; valid
 bookmarks and fields at the start of the following story remain owned by that

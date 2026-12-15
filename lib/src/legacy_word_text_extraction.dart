@@ -42,6 +42,13 @@ enum LegacyWordTextLimitation {
 
   /// Embedded pictures or objects stored in the text were skipped.
   objectsOmitted,
+
+  /// Some 8-bit Word 6/95 text did not name a character set this package
+  /// decodes: its font could not be resolved, has the system-dependent
+  /// default charset, or has an unrecognised charset. It was decoded in the
+  /// code page of the document language or, for an unrecognised charset, as
+  /// Windows-1252, and may be wrong.
+  characterSetAssumed,
 }
 
 /// Searchable text of a legacy word-processing file and how it was read.
@@ -127,7 +134,10 @@ LegacyWordText extractLegacyWordDocumentText(
     failure = FormatException(error.message);
   }
   try {
-    final (text, allStories) = _pieceTableText(bytes, allStories: true);
+    final (text, allStories, encoding) = _pieceTableText(
+      bytes,
+      allStories: true,
+    );
     return LegacyWordText(
       text: _searchText(text),
       kind: kind,
@@ -135,6 +145,7 @@ LegacyWordText extractLegacyWordDocumentText(
       limitations: [
         LegacyWordTextLimitation.structureNotRecovered,
         if (!allStories) LegacyWordTextLimitation.mainTextOnly,
+        ...encoding,
       ],
     );
   } on LegacyWordEncryptedException {
