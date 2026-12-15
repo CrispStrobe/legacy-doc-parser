@@ -10,6 +10,10 @@
   new `LegacyWordTextLimitation.characterSetAssumed`; non-US languages such
   as German are no longer refused. Windows-1252 decoding (also of Write
   and Word for Windows 1.x/2.x text) now includes Ž and ž (0x8E/0x9E).
+- Read the piece table of fast-saved Word 6/95 files from the Word 6 `fcClx`
+  (FIB offset 0x160) instead of the Word 97 offset 0x1A2, which refused every
+  fast-saved Word 6/95 file (POI's `Bug60942.doc`,
+  `website-orthodox-april.doc`).
 - Add a JavaScript build of the lenient text extraction
   (`tool/js/legacy_doc_parser_js.dart`, global `legacyDocExtractText`
   returning JSON) for embedded engines, with a QuickJS parity check against

@@ -27,6 +27,8 @@ List<int> _characterStyle(int istd) => [0x50, ..._u16(istd)]; // sprmCIstd
 /// A Word 6 file whose 8-bit text is [runs], with fonts of [fontCharsets],
 /// styles [styles] (paragraph style 0 is Normal) and one paragraph in style
 /// [paragraphStyle]. [formatted] false omits every formatting table.
+/// [pieceProperties] makes the file fast-saved, with one piece whose PRM
+/// selects that property list.
 Uint8List _word6(
   List<_Run> runs, {
   List<int> fontCharsets = const [0],
@@ -35,6 +37,7 @@ Uint8List _word6(
   int paragraphStyle = 0,
   int lid = 0x0409,
   bool formatted = true,
+  List<int>? pieceProperties,
 }) {
   const textAt = 0x300;
   final text = [for (final run in runs) ...run.$1];
@@ -51,6 +54,15 @@ Uint8List _word6(
   }
 
   put(0, [..._u16(0xa5dc), ..._u16(101), ..._u16(0), ..._u16(lid)]);
+  if (pieceProperties != null) {
+    put(10, _u16(0x0004)); // fComplex
+    final clx = [
+      1, ..._u16(pieceProperties.length), ...pieceProperties, // Prc
+      2, ..._u32(16), ..._u32(0), ..._u32(text.length), // PlcPcd
+      ..._u16(0), ..._u32(textAt), ..._u16(1), // PCD, PRM fComplex index 0
+    ];
+    put(0x160, [..._u32(append(clx)), ..._u32(clx.length)]); // fcClx
+  }
   put(0x18, [..._u32(textAt), ..._u32(textAt + text.length)]);
   put(0x34, _u32(text.length));
   put(textAt, text);
@@ -345,6 +357,48 @@ void main() {
       expect(decode([..._font(2), 0x53]), 'Иx'); // sprmCPlain
       expect(decode([0x49, 1, 238, 0]), 'Čx'); // sprmCChse 238
       expect(decode([0x49, 0, 238, 0]), 'Иx'); // fChsDiff off
+    });
+  });
+
+  test('a fast-saved piece PRM applies after the run properties', () {
+    String decode(List<int> piece) => _text(
+      _word6(
+        [
+          ([0xc8], _font(1)),
+          (_end, null),
+        ],
+        fontCharsets: const [0, 204, 238],
+        pieceProperties: piece,
+      ),
+    );
+    expect(decode([0x55, 1]), 'Иx'); // sprmCFBold keeps the run font
+    expect(decode([0x55, 1, ..._font(2)]), 'Čx');
+  });
+
+  group('fast-saved Word 6 files read through fcClx (0x160)', () {
+    // The piece table offset was read from 0x1A2, the Word 97 fcClx, so
+    // every fast-saved Word 6/95 file was refused.
+    String read(String name) => extractLegacyWordDocumentText(
+      File(
+        'test/fixtures/external/poi-20261114/poi/doc/$name',
+      ).readAsBytesSync(),
+    ).text;
+
+    test('Bug60942.doc (French, Word 6.0)', () {
+      final text = read('Bug60942.doc');
+      expect(text, startsWith('KATALYSE\n'));
+      expect(text, contains('Company\tSociété APPLICOLOR'));
+      expect(
+        text,
+        contains('Suite à notre récent contact téléphonique, j\'ai le plaisir'),
+      );
+      expect(text, endsWith('\tGUY LECOLE'));
+    });
+
+    test('website-orthodox-april.doc', () {
+      final text = read('website-orthodox-april.doc');
+      expect(text, contains('30  APRIL  (V - 13)'));
+      expect(text, contains('Apostle James, Son of Zebedee (+ 44).'));
     });
   });
 

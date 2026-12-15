@@ -100,8 +100,8 @@ Uint8List _word6({
     clx.setUint32(5, 0, Endian.little);
     clx.setUint32(9, characters, Endian.little);
     clx.setUint32(15, textAt, Endian.little);
-    fib.setUint32(0x1a2, clxAt, Endian.little);
-    fib.setUint32(0x1a6, 21, Endian.little);
+    fib.setUint32(0x160, clxAt, Endian.little);
+    fib.setUint32(0x164, 21, Endian.little);
   }
   return (CfbfWriter()..addStream('WordDocument', word)).build();
 }

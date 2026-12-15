@@ -709,8 +709,8 @@ Uint8List? _chainBytes(
   // Complex (fast-saved): the CLX lives in the WordDocument stream. Its
   // property lists (`Prc`) precede the piece table; a piece's PRM either
   // holds one sprm with a one-byte operand or indexes one of those lists.
-  final clxOffset = fib.u32(0x1a2);
-  final clxLength = fib.u32(0x1a6);
+  final clxOffset = fib.u32(0x160); // fcClx
+  final clxLength = fib.u32(0x164);
   fib.require(clxOffset, clxLength);
   var position = clxOffset;
   final end = clxOffset + clxLength;
