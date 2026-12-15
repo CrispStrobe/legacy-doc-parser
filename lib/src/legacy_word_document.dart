@@ -12,6 +12,8 @@ export 'legacy_word_structured_model.dart';
 
 part 'legacy_word_text_extraction.dart';
 part 'legacy_word_early_formats.dart';
+part 'legacy_word_code_pages.dart';
+part 'legacy_word_word6_fonts.dart';
 
 /// Parses referenced body text, resolved formatting and structural metadata.
 /// Unsupported features are explicit in [LegacyWordDocument.warnings].
@@ -30,8 +32,9 @@ LegacyWordDocument parseLegacyWordDocument(
 }) => readStructuredLegacyWord(bytes, recover: recover);
 
 /// Read-only body-text extraction for Word 6/95 and Word 97–2007 DOC/DOT.
-/// Word 6/95 supports declared UTF-16, Mac Roman and bounded Windows-1252
-/// profiles; unsupported legacy character sets/locales are explicitly refused.
+/// Word 6/95 supports declared UTF-16, Mac Roman and 8-bit text in the code
+/// page of each run's font charset; text whose charset is unknown and whose
+/// document language has no single-byte code page is explicitly refused.
 ///
 /// Uses the documented FIB/CLX piece table, never a scan for printable strings:
 /// unreferenced text and unrelated embedded-object streams must not appear in a
@@ -47,7 +50,11 @@ String extractLegacyWordText(Uint8List bytes) =>
 /// in CP order (main, footnotes, headers, comments, endnotes, text boxes).
 /// The second value tells whether all stories were read: Word 6/95 and a
 /// piece table that does not cover the auxiliary stories yield main text.
-(String, bool) _pieceTableText(Uint8List bytes, {required bool allStories}) {
+/// The third lists the character-set limitations of Word 6/95 text.
+(String, bool, Set<LegacyWordTextLimitation>) _pieceTableText(
+  Uint8List bytes, {
+  required bool allStories,
+}) {
   const maxCharacters = 4 * 1024 * 1024;
   final compound = BoundedCfbReader(bytes);
   // Bounded by the admitted file size, as in the structured reader: picture
@@ -60,7 +67,10 @@ String extractLegacyWordText(Uint8List bytes) =>
     throw const FormatException('The WordDocument stream is missing.');
   }
   var fib = _WordBytes(word);
-  if (fib.u16(0) == 0xa5dc) return (_word6Text(word), false);
+  if (fib.u16(0) == 0xa5dc) {
+    final (text, limitations) = _word6Text(word);
+    return (text, false, limitations);
+  }
   if (fib.u16(0) != 0xa5ec) {
     throw const FormatException('This is not a Word binary document.');
   }
@@ -124,7 +134,7 @@ String extractLegacyWordText(Uint8List bytes) =>
       throw const FormatException('Word stories exceed the text size limit.');
     }
   }
-  if (characterCount + storyCount == 0) return ('', allStories);
+  if (characterCount + storyCount == 0) return ('', allStories, const {});
   final table = compound.readPath((flags & 0x0200) != 0 ? '1Table' : '0Table');
   if (table == null) {
     throw const FormatException('The selected Word text table is missing.');
@@ -143,6 +153,7 @@ String extractLegacyWordText(Uint8List bytes) =>
           ),
         ),
         true,
+        const {},
       );
     } on FormatException {
       // The auxiliary stories are unreadable; the main text may still be.
@@ -153,6 +164,7 @@ String extractLegacyWordText(Uint8List bytes) =>
       _textFromClx(word, fib, table, clxOffset, clxLength, characterCount),
     ),
     allStories && storyCount == 0,
+    const {},
   );
 }
 
@@ -599,11 +611,16 @@ Uint8List? _chainBytes(
 ///
 /// Only the main text is read: these files have 8-bit or UTF-16 text in the
 /// WordDocument stream, either at `fcMin` (fast-saved files are complex and
-/// carry their piece table in the same stream at `fcClx`). The character
-/// set is declared UTF-16 (`fExtChar`), Mac Roman, or Windows-1252 when the
-/// charset is ANSI and the locale is unspecified/legacy or explicitly en-US.
-/// Other 8-bit charset/locale declarations are refused rather than guessed.
-String _word6Text(Uint8List word) {
+/// carry their piece table in the same stream at `fcClx`). UTF-16 is declared
+/// by `fExtChar`, Mac Roman by the FIB charset 256. Otherwise each 8-bit run
+/// is in the code page of its font's charset, as Word 6 reads it; the FIB
+/// `lid` does not name that code page (Russian text is often stored in
+/// US-English files). When the font cannot be resolved or has the
+/// system-dependent `DEFAULT_CHARSET`, the code page of the `lid` (Windows-1252
+/// for an unspecified one) is assumed and reported; a `lid` without a
+/// single-byte code page is refused rather than guessed. Unrecognised font
+/// charsets keep the Windows-1252 projection and are reported too.
+(String, Set<LegacyWordTextLimitation>) _word6Text(Uint8List word) {
   const maxCharacters = 4 * 1024 * 1024;
   final fib = _WordBytes(word);
   final nFib = fib.u16(2);
@@ -620,9 +637,7 @@ String _word6Text(Uint8List word) {
   final charset = fib.u16(0x14);
   final locale = fib.u16(6);
   final mac = charset == 256;
-  if (!unicode &&
-      !mac &&
-      (charset != 0 || (locale >= 999 && locale != 0x0409))) {
+  if (!unicode && !mac && charset != 0) {
     throw const FormatException(
       'This Word 6/95 character encoding is not supported. Save it as DOCX or Unicode text.',
     );
@@ -631,14 +646,32 @@ String _word6Text(Uint8List word) {
   if (characterCount > maxCharacters) {
     throw const FormatException('Word text exceeds the preview size limit.');
   }
-  if (characterCount == 0) return '';
-  int decode(int byte) => byte < 0x80
-      ? byte
-      : mac
-      ? _macRoman.codeUnitAt(byte - 0x80)
-      : (_windows1252[byte] ?? byte);
+  final limitations = <LegacyWordTextLimitation>{};
+  if (characterCount == 0) return ('', limitations);
+  final fonts = unicode || mac ? null : _Word6Fonts.read(word);
+  // Code page of the 8-bit text at [fc] and the offset where it may change.
+  (int, int) codePage(int fc, int limit, Uint8List? piece) {
+    final (fontCharset, until) =
+        fonts?.charsetAt(fc, limit, piece) ?? (null, limit);
+    if (fontCharset != null && fontCharset != 1) {
+      if (_charsetCodePage(fontCharset) case final codePage?) {
+        return (codePage, until);
+      }
+      limitations.add(LegacyWordTextLimitation.characterSetAssumed);
+      return (1252, until);
+    }
+    final codePage = _localeCodePage(locale);
+    if (codePage == null) {
+      throw const FormatException(
+        'This Word 6/95 character encoding is not supported. Save it as DOCX or Unicode text.',
+      );
+    }
+    limitations.add(LegacyWordTextLimitation.characterSetAssumed);
+    return (codePage, until);
+  }
+
   final output = StringBuffer();
-  void appendPiece(int offset, int count) {
+  void appendPiece(int offset, int count, Uint8List? piece) {
     fib.require(offset, count * (unicode ? 2 : 1));
     if (unicode) {
       output.write(
@@ -646,26 +679,50 @@ String _word6Text(Uint8List word) {
           for (var i = 0; i < count; i++) fib.u16(offset + i * 2),
         ]),
       );
-    } else {
-      for (var i = 0; i < count; i++) {
-        output.writeCharCode(decode(word[offset + i]));
+      return;
+    }
+    // The code page is resolved lazily, so ASCII-only runs need no font.
+    var current = mac ? 10000 : 0;
+    var currentEnd = mac ? offset + count : offset;
+    for (var fc = offset; fc < offset + count; fc++) {
+      final byte = word[fc];
+      if (byte < 0x80) {
+        output.writeCharCode(byte);
+        continue;
+      }
+      if (fc >= currentEnd) {
+        (current, currentEnd) = codePage(fc, offset + count, piece);
+      }
+      final unit = _decodeHighByte(current, byte);
+      if (unit == null) {
+        limitations.add(LegacyWordTextLimitation.unmappedCharacters);
+      } else {
+        output.writeCharCode(unit);
       }
     }
   }
 
   if ((flags & 0x0004) == 0) {
-    appendPiece(fib.u32(0x18), characterCount);
-    return _readableBody(output.toString());
+    appendPiece(fib.u32(0x18), characterCount, null);
+    return (_readableBody(output.toString()), limitations);
   }
-  // Complex (fast-saved): the CLX lives in the WordDocument stream.
+  // Complex (fast-saved): the CLX lives in the WordDocument stream. Its
+  // property lists (`Prc`) precede the piece table; a piece's PRM either
+  // holds one sprm with a one-byte operand or indexes one of those lists.
   final clxOffset = fib.u32(0x1a2);
   final clxLength = fib.u32(0x1a6);
   fib.require(clxOffset, clxLength);
   var position = clxOffset;
   final end = clxOffset + clxLength;
+  final propertyLists = <Uint8List>[];
   while (position < end && word[position] == 1) {
     fib.require(position + 1, 2);
-    position += 3 + fib.u16(position + 1);
+    final size = fib.u16(position + 1);
+    fib.require(position + 3, size);
+    propertyLists.add(
+      Uint8List.sublistView(word, position + 3, position + 3 + size),
+    );
+    position += 3 + size;
   }
   if (position + 5 > end || word[position] != 2) {
     throw const FormatException('Word has no valid text piece table.');
@@ -692,17 +749,46 @@ String _word6Text(Uint8List word) {
     if (start >= characterCount) continue;
     final count = (next < characterCount ? next : characterCount) - start;
     final fc = fib.u32(pcdStart + index * 8 + 2);
-    appendPiece(fc, count);
+    final prm = fib.u16(pcdStart + index * 8 + 6);
+    appendPiece(fc, count, _word6PieceProperties(prm, propertyLists));
     extracted += count;
   }
   if (extracted != characterCount) {
     throw const FormatException('Word text is incomplete.');
   }
-  return _readableBody(output.toString());
+  return (_readableBody(output.toString()), limitations);
 }
 
-/// Windows-1252 in 0x80–0x9F (the rest of the high half is Latin-1).
-const _windows1252 = <int, int>{0x80: 0x20ac, ..._compressedUnicode};
+/// Property list of a Word 6 piece's PRM: a list from the CLX (`fComplex`),
+/// one sprm with its one-byte operand, or null for none. A PRM that cannot
+/// be expressed that way yields [_word6UnknownProperties].
+Uint8List? _word6PieceProperties(int prm, List<Uint8List> propertyLists) {
+  if ((prm & 1) != 0) {
+    final index = prm >> 1;
+    return index < propertyLists.length
+        ? propertyLists[index]
+        : _word6UnknownProperties;
+  }
+  final sprm = (prm >> 1) & 0x7f;
+  if (sprm == 0) return null;
+  return switch (_word6SprmSizes[sprm]) {
+    '0' => Uint8List.fromList([sprm]),
+    '1' => Uint8List.fromList([sprm, prm >> 8]),
+    _ => _word6UnknownProperties,
+  };
+}
+
+/// A property list through which no font resolves: sprm 1 has no known size.
+final _word6UnknownProperties = Uint8List.fromList(const [1]);
+
+/// Windows-1252 in 0x80–0x9F (the rest of the high half is Latin-1). The
+/// compressed-text table of [MS-DOC] lacks the later €, Ž and ž.
+const _windows1252 = <int, int>{
+  0x80: 0x20ac,
+  0x8e: 0x017d,
+  0x9e: 0x017e,
+  ..._compressedUnicode,
+};
 
 /// Mac Roman 0x80–0xFF.
 const _macRoman =

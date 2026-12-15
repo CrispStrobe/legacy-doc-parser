@@ -1,5 +1,15 @@
 ## 0.1.0-dev.1
 
+- Decode Word 6/95 8-bit text in the code page of each run's font charset
+  instead of always as Windows-1252. The font is resolved from the font
+  table, character and paragraph property pages, style sheet and piece
+  properties; Windows-1250 to 1258 and 874 tables are checked against
+  Windows and Python. Cyrillic text in US-English files such as POI's
+  `52117.doc` was mojibake ("Óñòàíîâêà" for "Установка"). Text whose
+  charset is unknown uses the code page of the FIB language and reports the
+  new `LegacyWordTextLimitation.characterSetAssumed`; non-US languages such
+  as German are no longer refused. Windows-1252 decoding (also of Write
+  and Word for Windows 1.x/2.x text) now includes Ž and ž (0x8E/0x9E).
 - Add a JavaScript build of the lenient text extraction
   (`tool/js/legacy_doc_parser_js.dart`, global `legacyDocExtractText`
   returning JSON) for embedded engines, with a QuickJS parity check against
