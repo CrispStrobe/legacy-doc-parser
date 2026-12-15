@@ -1,5 +1,9 @@
 ## 0.1.0-dev.1
 
+- Add a JavaScript build of the lenient text extraction
+  (`tool/js/legacy_doc_parser_js.dart`, global `legacyDocExtractText`
+  returning JSON) for embedded engines, with a QuickJS parity check against
+  the Dart VM and releases tagged `js-v*`.
 - Add `extractLegacyWordDocumentText`, a lenient text API for search and
   preview: all stories of Word 97–2003 through the structured model in
   recover mode, falling back to the piece table of all stories and then to
